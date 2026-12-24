@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - README, gemspec, and install templates now split app `Rails.cache` plus generic edge-cache primitives (this gem), publishability policy (`RecordingStudio_publishable` / domain gems), and R2 static publish (`RecordingStudioArtifacts`).
 - Dummy lockfile updates for Bundler Audit and Brakeman: `brakeman` `8.1.1`, `action_text-trix` `2.1.21`, `bootsnap` `1.27.1`, `crass` `1.0.10`, `kamal` `2.13.0`, `net-ssh` `8.3.0`, `puma` `8.2.1`, `rack` `3.2.9`, `rdoc` `8.2.0`, `websocket-driver` `0.9.2`, `websocket-extensions` `0.3.0`. Root lockfile follows the same `puma`, `rack`, `rdoc`, and websocket bumps.
+- Root and dummy `.ruby-version` move from `3.3.6` to `3.3.14` so Brakeman's Ruby2Shell check (CVE-2026-132825) stays clean.
 
 ### Upgrade notes
 - Minor bump to `0.9.0`. Existing `Rails.cache` keys, policies, TTLs, instrumentation, and `RateLimiter` are unchanged.
