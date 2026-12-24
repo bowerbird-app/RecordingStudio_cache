@@ -85,4 +85,67 @@ class EdgeCachePurgeTest < ActiveSupport::TestCase
     refute settings.enabled?
     assert_equal :null, settings.purge_adapter
   end
+
+  test "outer requires_new rollback drops inner savepoint purge" do
+    ActiveRecord::Base.connection.transaction(requires_new: true) do
+      ActiveRecord::Base.connection.transaction(requires_new: true) do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-nested", public_path: "/n",
+                                              reason: "revise", event: "revised")
+      end
+
+      assert_empty @received
+      raise ActiveRecord::Rollback
+    end
+
+    assert_empty @received
+  end
+
+  test "top-level requires_new rollback does not leak and later commit flushes" do
+    ActiveRecord::Base.connection.transaction(requires_new: true) do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-top-rollback", public_path: "/t",
+                                            reason: "revise", event: "revised")
+      raise ActiveRecord::Rollback
+    end
+
+    assert_empty @received
+
+    ActiveRecord::Base.connection.transaction(requires_new: true) do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-top-commit", public_path: "/t",
+                                            reason: "revise", event: "revised")
+      assert_empty @received
+    end
+
+    assert_equal ["rec-top-commit"], @received.map { |payload| payload.fetch(:recording_id) }
+  end
+
+  test "non-joinable rollback does not purge and later commit still flushes" do
+    ActiveRecord::Base.connection.transaction(requires_new: true, joinable: false) do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-unjoinable", public_path: "/u",
+                                            reason: "revise", event: "revised")
+      raise ActiveRecord::Rollback
+    end
+
+    assert_empty @received
+
+    ActiveRecord::Base.connection.transaction do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-after-unjoinable", public_path: "/u",
+                                            reason: "revise", event: "revised")
+    end
+
+    assert_equal ["rec-after-unjoinable"], @received.map { |payload| payload.fetch(:recording_id) }
+  end
+
+  test "duplicate purges in one transaction invoke the adapter once" do
+    ActiveRecord::Base.connection.transaction do
+      2.times do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-dup", public_path: "/d",
+                                              reason: "revise", event: "revised")
+      end
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-other", public_path: "/o",
+                                            reason: "revise", event: "revised")
+      assert_empty @received
+    end
+
+    assert_equal %w[rec-dup rec-other], @received.map { |payload| payload.fetch(:recording_id) }
+  end
 end

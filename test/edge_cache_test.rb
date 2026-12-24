@@ -192,11 +192,61 @@ class EdgeCacheTest < Minitest::Test
     assert_equal expected, @events.first.payload.slice(:recording_id, :public_path, :tags, :reason, :event)
   end
 
-  def test_purge_requires_recording_or_recording_id
+  def test_purge_requires_recording_recording_id_root_id_or_tags
     RecordingStudioCache.configuration.edge_cache.enabled = true
     RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(_payload) {}
 
     error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.purge(public_path: "/x") }
-    assert_match(/purge requires recording or recording_id/, error.message)
+    assert_match(/purge requires recording, recording_id, root_id, or tags/, error.message)
+
+    error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.purge(tags: ["", "  "]) }
+    assert_match(/purge requires recording, recording_id, root_id, or tags/, error.message)
+  end
+
+  def test_purge_accepts_root_id_or_tags_without_recording
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(payload) { @received << payload }
+    RecordingStudioCache.configuration.namespace = "rsc"
+
+    root_payload = RecordingStudioCache::EdgeCache.purge(root_id: "root-1", reason: "sitemap", event: "purged")
+    tag_payload = RecordingStudioCache::EdgeCache.purge(tags: ["presskit"], reason: "api", event: "purged")
+
+    assert_nil root_payload.fetch(:recording_id)
+    assert_equal ["rsc:root:root-1"], root_payload.fetch(:tags)
+    assert_nil tag_payload.fetch(:recording_id)
+    assert_equal ["presskit"], tag_payload.fetch(:tags)
+    assert_equal [root_payload, tag_payload], @received
+  end
+
+  def test_cache_tag_rejects_commas_whitespace_and_control_characters
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press,kit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press kit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press\nkit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press\rkit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press\tkit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
+
+    error = assert_raises(ArgumentError) do
+      RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press\u0001kit"])
+    end
+    assert_match(/commas, whitespace, or control characters/, error.message)
   end
 end

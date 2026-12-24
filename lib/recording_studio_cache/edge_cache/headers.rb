@@ -5,6 +5,7 @@ module RecordingStudioCache
     module Headers
       HEADER_CACHE_CONTROL = "Cache-Control"
       HEADER_CACHE_TAG = "Cache-Tag"
+      TAG_FORMAT = /\A[^\s,\x00-\x1f]+\z/
 
       module_function
 
@@ -60,7 +61,17 @@ module RecordingStudioCache
       end
 
       def normalize_tags(tags)
-        tags.flatten.compact.map { |tag| tag.to_s.strip }.reject(&:empty?).uniq.sort
+        tags.flatten.compact.filter_map { |tag| normalize_tag(tag) }.uniq.sort
+      end
+
+      def normalize_tag(tag)
+        text = tag.to_s.strip
+        return if text.empty?
+        unless text.match?(TAG_FORMAT)
+          raise ArgumentError, "cache tag cannot contain commas, whitespace, or control characters: #{tag.inspect}"
+        end
+
+        text
       end
 
       def integer_or_default(value, default, name)
@@ -73,7 +84,7 @@ module RecordingStudioCache
 
         integer
       end
-      private_class_method :presence_id, :normalize_tags, :integer_or_default
+      private_class_method :presence_id, :normalize_tag, :integer_or_default
     end
   end
 end

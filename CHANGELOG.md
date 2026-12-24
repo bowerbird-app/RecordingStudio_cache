@@ -13,10 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Global `edge_cache` config on `RecordingStudioCache.configuration`: `enabled` (default `false`), `max_age` (`0`), `s_maxage` (`300`), `stale_while_revalidate` (`60`), and `purge_adapter` (`:null` or a callable). YAML, `config.x`, `configure`, `to_h`, and `reset_configuration!` all carry these keys.
 - Vendor-neutral helpers on `RecordingStudioCache::EdgeCache`: `cache_control`, `cache_tag`, `headers`, and `purge`.
 - Transaction-safe purge dispatch. Inside a transaction the adapter runs after commit, including `requires_new: true` savepoints. Rollback drops that work. Disabled config and the `:null` adapter stay no-ops.
+- `purge` accepts `recording`, `recording_id`, `root_id`, or `tags`. Identical payloads in one transaction call the adapter once.
 - `purge_edge.recording_studio_cache` instrumentation with payload keys `recording_id`, `public_path`, `tags`, `reason`, and `event`.
 
 ### Changed
 - README, gemspec, and install templates now split app `Rails.cache` plus generic edge-cache primitives (this gem), publishability policy (`RecordingStudio_publishable` / domain gems), and R2 static publish (`RecordingStudioArtifacts`).
+- Cache tags reject commas, whitespace, and control characters. Host purge adapters handle their own errors so after-commit callbacks stay quiet.
 - Dummy lockfile updates for Bundler Audit and Brakeman: `brakeman` `8.1.1`, `action_text-trix` `2.1.21`, `bootsnap` `1.27.1`, `crass` `1.0.10`, `kamal` `2.13.0`, `net-ssh` `8.3.0`, `puma` `8.2.1`, `rack` `3.2.9`, `rdoc` `8.2.0`, `websocket-driver` `0.9.2`, `websocket-extensions` `0.3.0`. Root lockfile follows the same `puma`, `rack`, `rdoc`, and websocket bumps.
 - Root and dummy `.ruby-version` move from `3.3.6` to `3.3.14` so Brakeman's Ruby2Shell check (CVE-2026-132825) stays clean.
 

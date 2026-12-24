@@ -192,6 +192,7 @@ RecordingStudioCache::EdgeCache.cache_control(max_age: 30, public: false)
 RecordingStudioCache::EdgeCache.cache_tag(recording: recording, tags: ["presskit"])
 # => "presskit, rsc:rec:<recording_id>, rsc:root:<root_id>"
 # tags are stripped, deduplicated, and sorted; Cache-Tag is comma-separated
+# a tag with a comma, whitespace, or control character raises ArgumentError
 
 RecordingStudioCache::EdgeCache.headers(recording: recording)
 # {} while edge_cache.enabled is false
@@ -205,11 +206,13 @@ recording tags use `KeyBuilder.root_id_for`, `recording.id`, and
 Purge waits for the current Active Record transaction (including
 `requires_new: true` savepoints) and runs immediately when no transaction is
 open. A rollback drops that transaction's callbacks, so a later commit on the
-same thread still flushes.
+same thread still flushes. Identical payloads in one transaction call the
+adapter once. Pass `recording`, `recording_id`, `root_id`, or `tags`. Whole-root,
+sitemap, and API purges can omit a recording.
 
 ```ruby
 RecordingStudioCache::EdgeCache.purge(
-  recording: recording,          # or recording_id: / root_id:
+  recording: recording,          # or recording_id: / root_id: / tags:
   public_path: "/posts/hello",
   tags: ["presskit"],
   reason: "revise",
@@ -226,6 +229,10 @@ RecordingStudioCache::EdgeCache.purge(
 
 When `enabled` is false or `purge_adapter` is `:null`, `purge` returns without
 calling a handler and without emitting `purge_edge.recording_studio_cache`.
+
+Host purge adapters handle their own errors. Enqueue a background job, or catch
+the failure inside `call(payload)`. An exception from the adapter bubbles out of
+the after-commit callback.
 
 ## Rate limiter
 
