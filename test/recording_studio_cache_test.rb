@@ -4,7 +4,7 @@ require "test_helper"
 
 class RecordingStudioCacheTest < Minitest::Test
   def test_version_matches_release
-    assert_equal "0.8.0", ::RecordingStudioCache::VERSION
+    assert_equal "0.9.0", ::RecordingStudioCache::VERSION
   end
 
   def test_engine_exists
@@ -255,6 +255,10 @@ class RecordingStudioCacheTest < Minitest::Test
     assert_includes readme, "register_entry"
     assert_includes readme, "Headless"
     assert_includes readme, "RecordingStudioArtifacts"
+    assert_includes readme, "RecordingStudio_publishable"
+    assert_includes readme, "Cache-Control"
+    assert_includes readme, "Cache-Tag"
+    assert_includes readme, "purge_edge.recording_studio_cache"
     assert_includes readme, "Solid Cache"
     assert_includes readme, "race_ttl"
     refute_includes readme, "tree_version_for"

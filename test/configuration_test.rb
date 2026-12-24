@@ -13,6 +13,12 @@ class ConfigurationTest < Minitest::Test
     assert_equal 60, @configuration.policy_for(:api_payload).expires_in
     assert_equal 2, @configuration.policy_for(:api_payload).race_ttl
     assert_instance_of RecordingStudio::Hooks, @configuration.hooks
+    assert_equal false, @configuration.edge_cache.enabled
+    assert_equal 0, @configuration.edge_cache.max_age
+    assert_equal 300, @configuration.edge_cache.s_maxage
+    assert_equal 60, @configuration.edge_cache.stale_while_revalidate
+    assert_equal :null, @configuration.edge_cache.purge_adapter
+    assert_equal false, @configuration.to_h.fetch(:edge_cache).fetch(:enabled)
   end
 
   def test_merge_updates_namespace

@@ -12,12 +12,16 @@ require "recording_studio_cache/store"
 require "recording_studio_cache/engine"
 require "recording_studio_cache/configuration"
 require "recording_studio_cache/rate_limiter"
+require "recording_studio_cache/edge_cache"
 
-# App-side cache primitives over Rails.cache for Recording Studio hosts and addons.
+# App-side Rails.cache primitives plus vendor-neutral HTTP edge-cache headers
+# and purge dispatch for Recording Studio hosts and addons.
 #
-# This gem does **not** publish to Cloudflare/R2 and does not serve public embeds.
-# Edge/CDN caching belongs to RecordingStudioArtifacts (+ Cloudflare). Prefer this
-# gem for authenticated/API/app payloads scoped to recordings and roots.
+# This gem does **not** decide publishability, drafts, embargo, or viewer
+# security (RecordingStudio_publishable / domain gems) and does **not** publish
+# static HTML/JSON/YAML to Cloudflare R2 (RecordingStudioArtifacts). Prefer this
+# gem for authenticated/API/app payloads and for Cache-Control / Cache-Tag /
+# purge primitives that any public surface can call.
 #
 # @example
 #   RecordingStudioCache.fetch(recording, :api_payload, policy: :api_payload) { build_payload(recording) }

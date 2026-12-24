@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "recording_studio_cache/edge_cache/settings"
+
 module RecordingStudioCache
   class Configuration
     DEFAULT_POLICIES = {
@@ -10,12 +12,13 @@ module RecordingStudioCache
     }.freeze
 
     attr_accessor :namespace, :cache_store
-    attr_reader :hooks, :policies, :entry_policies, :layout
+    attr_reader :hooks, :policies, :entry_policies, :layout, :edge_cache
 
     def initialize
       @namespace = "rsc"
       @cache_store = nil
       @layout = nil
+      @edge_cache = EdgeCache::Settings.new
       @policies = DEFAULT_POLICIES.each_with_object({}) do |(name, attrs), memo|
         memo[name] = Policy.new(name: name, **attrs)
       end
@@ -68,15 +71,27 @@ module RecordingStudioCache
       end
     end
 
-    def to_h
+    def to_h # rubocop:disable Metrics/AbcSize
       {
         namespace: namespace,
         cache_store: cache_store.nil? ? :rails_cache : cache_store.class.name,
         policies: policies.transform_values { |policy| { expires_in: policy.expires_in, race_ttl: policy.race_ttl } },
         entry_policies: entry_policies.dup,
         layout: layout,
-        hooks_registered: hooks.instance_variable_get(:@registry).transform_values(&:size)
+        hooks_registered: hooks.instance_variable_get(:@registry).transform_values(&:size),
+        edge_cache: edge_cache.to_h
       }
+    end
+
+    def edge_cache=(value)
+      case value
+      when EdgeCache::Settings
+        @edge_cache = value
+      when Hash
+        @edge_cache.merge!(value)
+      else
+        raise ArgumentError, "edge_cache must be a Hash, got #{value.class}"
+      end
     end
 
     def merge!(hash)

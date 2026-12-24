@@ -6,6 +6,12 @@ development:
       race_ttl: 2
   entry_policies:
     api_payload: api_payload
+  edge_cache:
+    enabled: false
+    max_age: 0
+    s_maxage: 300
+    stale_while_revalidate: 60
+    purge_adapter: null
 
 production:
   namespace: rsc
@@ -15,3 +21,9 @@ production:
       race_ttl: 2
   entry_policies:
     api_payload: api_payload
+  edge_cache:
+    enabled: false
+    max_age: 0
+    s_maxage: 300
+    stale_while_revalidate: 60
+    purge_adapter: null

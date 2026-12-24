@@ -51,6 +51,24 @@ class EngineTest < Minitest::Test
     assert_equal "from_x", RecordingStudioCache.configuration.namespace
   end
 
+  def test_load_config_merges_nested_edge_cache_from_yaml_then_config_x
+    xcfg = Struct.new(:recording_studio_cache).new({ edge_cache: { max_age: 9 } })
+    app_config = Struct.new(:x).new(xcfg)
+    app = Struct.new(:config) do
+      def config_for(_name)
+        { edge_cache: { enabled: true, s_maxage: 120, purge_adapter: "null" } }
+      end
+    end.new(app_config)
+
+    find_initializer("recording_studio_cache.load_config").block.call(app)
+
+    settings = RecordingStudioCache.configuration.edge_cache
+    assert settings.enabled?
+    assert_equal 9, settings.max_age
+    assert_equal 120, settings.s_maxage
+    assert_equal :null, settings.purge_adapter
+  end
+
   def test_load_config_handles_errors_and_each_pair_fallback
     pair_config = Class.new do
       def each_pair

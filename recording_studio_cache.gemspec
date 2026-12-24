@@ -7,11 +7,13 @@ Gem::Specification.new do |spec|
   spec.version     = RecordingStudioCache::VERSION
   spec.authors     = ["Bowerbird"]
   spec.homepage    = "https://github.com/bowerbird-app/RecordingStudio_cache"
-  spec.summary     = "App-side Rails.cache primitives for Recording Studio"
+  spec.summary     = "App-side Rails.cache and vendor-neutral edge-cache primitives for Recording Studio"
   spec.description = "Thin Recording Studio helpers over Rails.cache: recording/root scoped keys, " \
                      "root-generation invalidation, named TTL policies, vary digests, and " \
-                     "ActiveSupport instrumentation. Headless (no UI). Does not publish to " \
-                     "Cloudflare/R2 (see RecordingStudioArtifacts)."
+                     "ActiveSupport instrumentation. Also ships vendor-neutral Cache-Control, " \
+                     "Cache-Tag, and purge primitives. Headless (no UI). Publishability policy " \
+                     "lives in RecordingStudio_publishable; static R2 publish lives in " \
+                     "RecordingStudioArtifacts."
   spec.license     = "MIT"
   spec.required_ruby_version = ">= 3.3.0"
 
