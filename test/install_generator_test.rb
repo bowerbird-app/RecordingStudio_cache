@@ -54,6 +54,8 @@ class InstallGeneratorTest < Minitest::Test
     assert_includes install_guide, "register_entry"
     assert_includes install_guide, "headless"
     assert_includes install_guide, "RecordingStudioArtifacts"
+    assert_includes install_guide, "RecordingStudio_publishable"
+    assert_includes install_guide, "edge_cache"
     refute_includes install_guide, "RecordingStudio v3"
     refute_match(/mount RecordingStudioCache/, install_guide)
   end
@@ -63,6 +65,8 @@ class InstallGeneratorTest < Minitest::Test
 
     assert_includes contents, "register_entry"
     assert_includes contents, "Entry names do not imply a policy"
+    assert_includes contents, "edge_cache.enabled"
+    assert_includes contents, "purge_adapter"
   end
 
   def test_migrations_generator_removed

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Added
+- Global `edge_cache` config on `RecordingStudioCache.configuration`: `enabled` (default `false`), `max_age` (`0`), `s_maxage` (`300`), `stale_while_revalidate` (`60`), and `purge_adapter` (`:null` or a callable). YAML, `config.x`, `configure`, `to_h`, and `reset_configuration!` all carry these keys.
+- Vendor-neutral helpers on `RecordingStudioCache::EdgeCache`: `cache_control`, `cache_tag`, `headers`, and `purge`.
+- Transaction-safe purge dispatch. Inside a transaction the adapter runs after commit, including `requires_new: true` savepoints. Rollback drops that work. Disabled config and the `:null` adapter stay no-ops.
+- `purge_edge.recording_studio_cache` instrumentation with payload keys `recording_id`, `public_path`, `tags`, `reason`, and `event`.
+
+### Changed
+- README, gemspec, and install templates now split app `Rails.cache` plus generic edge-cache primitives (this gem), publishability policy (`RecordingStudio_publishable` / domain gems), and R2 static publish (`RecordingStudioArtifacts`).
+
+### Upgrade notes
+- Minor bump to `0.9.0`. Existing `Rails.cache` keys, policies, TTLs, instrumentation, and `RateLimiter` are unchanged.
+- Edge caching stays off until a host sets `config.edge_cache.enabled = true` and a purge adapter. No new runtime dependency and no migration in this gem.
+- Sibling gems that emit public `Cache-Control` / `Cache-Tag` headers or CDN purges can call `RecordingStudioCache::EdgeCache` without going through Publishable controllers.
+
 ## [0.8.0] - 2026-11-19
 
 ### Changed
@@ -274,7 +290,8 @@ New addons copied from this template are born on Recording Studio 4.x.
 - Comprehensive README and documentation
 - Basic test suite with Minitest
 
-[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.6.3...v0.7.0

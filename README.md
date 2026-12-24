@@ -5,6 +5,10 @@ around **Rails.cache** with recording/root scoped keys, root-generation invalida
 named TTL policies (including stampede-friendly `race_condition_ttl`), first-class
 `vary:` variants, and ActiveSupport::Notifications instrumentation.
 
+This gem also ships **vendor-neutral HTTP edge-cache primitives**: a global
+`edge_cache` config, `Cache-Control` / `Cache-Tag` builders, and a
+transaction-safe purge bus. Hosts plug in a CDN adapter when they have one.
+
 Headless gem: add it to the Gemfile, run the install generator for an optional
 initializer/YAML, and call the API. No engine mount, no UI, no migrations.
 
@@ -12,12 +16,14 @@ initializer/YAML, and call the API. No engine mount, no UI, no migrations.
 
 | Concern | Owner |
 | --- | --- |
-| Authenticated / API / app payload caching | **This gem** (`Rails.cache`) |
-| Public HTML/JSON/YAML publish + stable CDN URL | [RecordingStudioArtifacts](https://github.com/bowerbird-app/RecordingStudio_artifacts) (Cloudflare R2) |
-| Edge cache / CF purge / embeds | Cloudflare + Artifacts / Embeddable — **out of scope here** |
+| Authenticated / API / app payload caching (`Rails.cache`) | **This gem** |
+| Generic `Cache-Control`, `Cache-Tag`, and vendor-neutral purge dispatch | **This gem** |
+| Publishability, drafts, embargo, viewer security policy | [RecordingStudio_publishable](https://github.com/bowerbird-app/RecordingStudio_publishable) / domain gems |
+| Static HTML/JSON/YAML publish to Cloudflare R2 | [RecordingStudioArtifacts](https://github.com/bowerbird-app/RecordingStudio_artifacts) |
 
-This gem never talks to Cloudflare, R2, or Artifacts. It does **not** hard-require Redis.
-The host chooses the cache backend.
+This gem never talks to Cloudflare, Fastly, R2, or Artifacts. Purge adapters are
+host-supplied callables. The default adapter is `:null`, so hosts without a CDN
+pay no purge cost. Redis is optional. The host chooses the `Rails.cache` backend.
 
 **Recommended default on DigitalOcean App Platform:** [Solid Cache](https://github.com/rails/solid_cache)
 (database-backed `Rails.cache`). Redis remains optional later if a host needs it.
@@ -44,11 +50,19 @@ RecordingStudioCache.configure do |config|
   config.register_policy :api_payload, expires_in: 1.minute, race_ttl: 2.seconds
   # Entry names never imply a policy — map them, or pass policy: per call.
   config.register_entry :api_payload, policy: :api_payload
+
+  # Edge cache stays off until a public surface opts in.
+  # config.edge_cache.enabled = true
+  # config.edge_cache.max_age = 0
+  # config.edge_cache.s_maxage = 300
+  # config.edge_cache.stale_while_revalidate = 60
+  # config.edge_cache.purge_adapter = :null # or any object that responds to call(payload)
 end
 ```
 
 YAML `policies:` merges into the built-ins (keeps `:default` and other defaults
-unless you override a name).
+unless you override a name). Nested `edge_cache:` keys merge the same way through
+`config/recording_studio_cache.yml` and `Rails.application.config.x.recording_studio_cache`.
 
 ## Consumer API
 
@@ -125,6 +139,7 @@ Subscribe with ActiveSupport::Notifications:
 - `write.recording_studio_cache`
 - `delete.recording_studio_cache`
 - `invalidate_tree.recording_studio_cache` (payload includes `root_generation`)
+- `purge_edge.recording_studio_cache` (payload keys: `recording_id`, `public_path`, `tags`, `reason`, `event`)
 
 Fetch/read payloads include `key`, `entry`, `policy`, `root_id`, `recording_id`, `vary`, and `hit`.
 Read `hit` uses `exist?` so a cached `nil` is still a hit.
@@ -148,6 +163,69 @@ config.cache_store = :solid_cache_store
 Optional later: `config.cache_store = :redis_cache_store, { url: ENV["REDIS_URL"] }`.
 Point `RecordingStudioCache.configuration.cache_store` only if you need a store
 other than `Rails.cache`.
+
+## Edge cache headers and purge
+
+`RecordingStudioCache::EdgeCache` is usable from Publishable and from gems that
+never mount Publishable (`embeddable`, `sitemaps`, `presskits`, `press_centers`).
+It does not decide whether a response is public. Callers still own that policy.
+
+Config keys on `RecordingStudioCache.configuration.edge_cache`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | When false, `headers` returns `{}` and `purge` is a no-op |
+| `max_age` | `0` | Browser `max-age` default |
+| `s_maxage` | `300` | Shared-cache `s-maxage` default |
+| `stale_while_revalidate` | `60` | `stale-while-revalidate` default |
+| `purge_adapter` | `:null` | `:null` or any object that responds to `call(payload)` |
+
+Invalid adapters or option values raise `ArgumentError`.
+
+```ruby
+RecordingStudioCache::EdgeCache.cache_control
+# => "public, max-age=0, s-maxage=300, stale-while-revalidate=60"
+
+RecordingStudioCache::EdgeCache.cache_control(max_age: 30, public: false)
+# omitted keywords fall back to the global edge_cache defaults
+
+RecordingStudioCache::EdgeCache.cache_tag(recording: recording, tags: ["presskit"])
+# => "presskit, rsc:rec:<recording_id>, rsc:root:<root_id>"
+# tags are stripped, deduplicated, and sorted; Cache-Tag is comma-separated
+
+RecordingStudioCache::EdgeCache.headers(recording: recording)
+# {} while edge_cache.enabled is false
+# { "Cache-Control" => "...", "Cache-Tag" => "..." } when enabled
+```
+
+`cache_tag` accepts `recording:` or `root_id:` / `recording_id:`. Root and
+recording tags use `KeyBuilder.root_id_for`, `recording.id`, and
+`configuration.namespace`.
+
+Purge waits for the current Active Record transaction (including
+`requires_new: true` savepoints) and runs immediately when no transaction is
+open. A rollback drops that transaction's callbacks, so a later commit on the
+same thread still flushes.
+
+```ruby
+RecordingStudioCache::EdgeCache.purge(
+  recording: recording,          # or recording_id: / root_id:
+  public_path: "/posts/hello",
+  tags: ["presskit"],
+  reason: "revise",
+  event: "revised"
+)
+# adapter.call(
+#   recording_id: "...",
+#   public_path: "/posts/hello",
+#   tags: ["presskit", "rsc:rec:...", "rsc:root:..."],
+#   reason: "revise",
+#   event: "revised"
+# )
+```
+
+When `enabled` is false or `purge_adapter` is `:null`, `purge` returns without
+calling a handler and without emitting `purge_edge.recording_studio_cache`.
 
 ## Rate limiter
 
