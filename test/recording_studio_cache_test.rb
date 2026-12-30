@@ -264,6 +264,7 @@ class RecordingStudioCacheTest < Minitest::Test
     assert_includes readme, "EdgeCache.batch"
     assert_includes readme, "BatchMiddleware"
     assert_includes readme, "BatchJob"
+    assert_includes readme, "on_load(:active_job)"
     assert_includes readme, "Solid Cache"
     assert_includes readme, "race_ttl"
     refute_includes readme, "tree_version_for"

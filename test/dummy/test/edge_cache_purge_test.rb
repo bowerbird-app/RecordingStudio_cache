@@ -217,6 +217,28 @@ class EdgeCachePurgeTest < ActiveSupport::TestCase
     assert_equal %w[rec-job-a rec-job-b], purged_recording_ids
   end
 
+  test "on_load BatchJob covers ActiveJob::Base jobs and including twice is harmless" do
+    ActiveSupport.on_load(:active_job) { include RecordingStudioCache::EdgeCache::BatchJob }
+    ActiveSupport.on_load(:active_job) { include RecordingStudioCache::EdgeCache::BatchJob }
+
+    job_class = Class.new(ActiveJob::Base) do
+      include RecordingStudioCache::EdgeCache::BatchJob
+
+      def perform
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-engine-a", public_path: "/a",
+                                              reason: "revise", event: "revised")
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-engine-b", public_path: "/b",
+                                              reason: "revise", event: "revised")
+      end
+    end
+    job_class.include RecordingStudioCache::EdgeCache::BatchJob
+
+    job_class.perform_now
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-engine-a rec-engine-b], purged_recording_ids
+  end
+
   test "batch inside an open transaction waits for commit" do
     ActiveRecord::Base.connection.transaction do
       RecordingStudioCache::EdgeCache.batch do

@@ -445,6 +445,26 @@ class EdgeCacheTest < Minitest::Test
     assert_equal %w[rec-mw-a rec-mw-b], purged_ids
   end
 
+  def test_middleware_closes_the_response_body_when_flush_raises
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(_batch) { raise "cdn down" }
+    closed = false
+    body = Object.new
+    body.define_singleton_method(:each) { |&block| block.call("ok") }
+    body.define_singleton_method(:close) { closed = true }
+    app = lambda do |_env|
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-mw-close", public_path: "/c")
+      [200, { "content-type" => "text/plain" }, body]
+    end
+
+    error = assert_raises(RuntimeError) do
+      RecordingStudioCache::EdgeCache::BatchMiddleware.new(app).call({})
+    end
+
+    assert_equal "cdn down", error.message
+    assert closed
+  end
+
   def test_first_failed_chunk_still_dispatches_later_chunks_and_reraises
     RecordingStudioCache.configuration.edge_cache.enabled = true
     RecordingStudioCache.configuration.edge_cache.max_tags_per_request = 1

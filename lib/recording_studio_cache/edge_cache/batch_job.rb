@@ -2,8 +2,9 @@
 
 module RecordingStudioCache
   module EdgeCache
-    # Opt-in ActiveJob helper. Include in ApplicationJob so each perform runs
-    # inside EdgeCache.batch.
+    # Opt-in ActiveJob helper. Prefer ActiveSupport.on_load(:active_job) so
+    # engine jobs that inherit ActiveJob::Base also wrap perform in EdgeCache.batch.
+    # Including only in ApplicationJob covers jobs that inherit ApplicationJob.
     module BatchJob
       extend ActiveSupport::Concern
 

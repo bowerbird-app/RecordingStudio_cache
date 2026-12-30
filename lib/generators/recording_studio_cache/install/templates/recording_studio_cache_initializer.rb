@@ -31,3 +31,7 @@ RecordingStudioCache.configure do |config|
   # config.edge_cache.purge_adapter = ->(batch) { CdnPurge.call(batch) }
   # config.edge_cache.max_tags_per_request = 100
 end
+
+# Optional: coalesce purges from every ActiveJob, including engine jobs that
+# inherit ActiveJob::Base. Including BatchJob only in ApplicationJob misses those.
+# ActiveSupport.on_load(:active_job) { include RecordingStudioCache::EdgeCache::BatchJob }

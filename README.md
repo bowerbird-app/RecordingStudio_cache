@@ -223,16 +223,23 @@ Enable the cache-owned collector for the outermost unit of work:
 # config/application.rb
 config.middleware.use RecordingStudioCache::EdgeCache::BatchMiddleware
 
-# app/jobs/application_job.rb
-class ApplicationJob < ActiveJob::Base
-  include RecordingStudioCache::EdgeCache::BatchJob
-end
+# config/initializers/recording_studio_cache.rb
+ActiveSupport.on_load(:active_job) { include RecordingStudioCache::EdgeCache::BatchJob }
 ```
 
-Both helpers are opt-in. `BatchMiddleware` wraps each request in
-`EdgeCache.batch`. `BatchJob` wraps each `perform`. Publishable, presskits,
-and press_centers keep calling `purge` as they do today. Purges issued during
-that request or job share one adapter call.
+Both helpers are opt-in. `config.middleware.use` inserts `BatchMiddleware`
+inside `ActionDispatch::Executor`. `BatchMiddleware` wraps each request in
+`EdgeCache.batch`. If the adapter raises after the app returns a response,
+the middleware closes the response body when it responds to `close`, then
+re-raises the adapter error.
+
+The recommended job setup is the `on_load(:active_job)` include above.
+Including `BatchJob` only in `ApplicationJob` covers jobs that inherit
+`ApplicationJob`. Engine jobs that inherit `ActiveJob::Base` directly, such
+as publishable `WindowTransitionJob` and `SavedHtmlRebuildJob`, need the
+`on_load` form. Publishable, presskits, and press_centers keep calling
+`purge` as they do today. Purges issued during that request or job share
+one adapter call.
 
 A single caller can still wrap its own loop:
 
@@ -351,7 +358,8 @@ that Hash is nil. Update the adapter before relying on purge.
 4. Optional: set `config.edge_cache.max_tags_per_request` if the CDN limit is
    not 100.
 5. Hosts that want one adapter call per request or job enable
-   `BatchMiddleware` and `BatchJob`. Sibling gems keep calling `purge`.
+   `BatchMiddleware` and the `on_load(:active_job)` `BatchJob` include.
+   Sibling gems keep calling `purge`.
 
 Migrate downstream in this order:
 
@@ -359,8 +367,9 @@ Migrate downstream in this order:
 2. publishable (`~> 0.10`): forward `scope: :root`
 3. presskits (`~> 0.10`): update notification tests
 4. press_centers (`~> 0.10`): update adapter tests
-5. featured_in: migrate the adapter to the batch Hash and drop the host-side
-   root-tag filter
+5. featured_in: migrate the adapter to the batch Hash, drop the host-side
+   root-tag filter, and enable `BatchMiddleware` plus the global `BatchJob`
+   `on_load`
 
 ```ruby
 # 0.9
