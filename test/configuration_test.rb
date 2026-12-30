@@ -18,6 +18,7 @@ class ConfigurationTest < Minitest::Test
     assert_equal 300, @configuration.edge_cache.s_maxage
     assert_equal 60, @configuration.edge_cache.stale_while_revalidate
     assert_equal :null, @configuration.edge_cache.purge_adapter
+    assert_equal 100, @configuration.edge_cache.max_tags_per_request
     assert_equal false, @configuration.to_h.fetch(:edge_cache).fetch(:enabled)
   end
 

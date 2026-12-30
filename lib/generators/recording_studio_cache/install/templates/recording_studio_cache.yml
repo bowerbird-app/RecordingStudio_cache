@@ -12,6 +12,7 @@ development:
     s_maxage: 300
     stale_while_revalidate: 60
     purge_adapter: null
+    max_tags_per_request: 100
 
 production:
   namespace: rsc
@@ -27,3 +28,4 @@ production:
     s_maxage: 300
     stale_while_revalidate: 60
     purge_adapter: null
+    max_tags_per_request: 100
