@@ -4,12 +4,13 @@ module RecordingStudioCache
   module EdgeCache
     # Global edge-cache defaults. Off until a host opts in.
     class Settings
-      KNOWN_KEYS = %i[enabled max_age s_maxage stale_while_revalidate purge_adapter].freeze
+      KNOWN_KEYS = %i[enabled max_age s_maxage stale_while_revalidate purge_adapter max_tags_per_request].freeze
       DEFAULT_MAX_AGE = 0
       DEFAULT_S_MAXAGE = 300
       DEFAULT_STALE_WHILE_REVALIDATE = 60
+      DEFAULT_MAX_TAGS_PER_REQUEST = 100
 
-      attr_reader :enabled, :max_age, :s_maxage, :stale_while_revalidate, :purge_adapter
+      attr_reader :enabled, :max_age, :s_maxage, :stale_while_revalidate, :purge_adapter, :max_tags_per_request
 
       def initialize
         @enabled = false
@@ -17,6 +18,7 @@ module RecordingStudioCache
         @s_maxage = DEFAULT_S_MAXAGE
         @stale_while_revalidate = DEFAULT_STALE_WHILE_REVALIDATE
         @purge_adapter = :null
+        @max_tags_per_request = DEFAULT_MAX_TAGS_PER_REQUEST
       end
 
       def enabled?
@@ -47,6 +49,15 @@ module RecordingStudioCache
         @purge_adapter = normalize_adapter!(value)
       end
 
+      def max_tags_per_request=(value)
+        integer = coerce_integer(value)
+        unless integer&.positive?
+          raise ArgumentError, "edge_cache.max_tags_per_request must be a positive Integer, got #{value.inspect}"
+        end
+
+        @max_tags_per_request = integer
+      end
+
       def null_adapter?
         purge_adapter == :null
       end
@@ -73,7 +84,8 @@ module RecordingStudioCache
           max_age: max_age,
           s_maxage: s_maxage,
           stale_while_revalidate: stale_while_revalidate,
-          purge_adapter: adapter_label
+          purge_adapter: adapter_label,
+          max_tags_per_request: max_tags_per_request
         }
       end
 
@@ -91,7 +103,7 @@ module RecordingStudioCache
         return value if callable_adapter?(value)
 
         raise ArgumentError,
-              "edge_cache.purge_adapter must be :null or respond to #call(payload), got #{value.inspect}"
+              "edge_cache.purge_adapter must be :null or respond to #call(batch), got #{value.inspect}"
       end
 
       def callable_adapter?(value)

@@ -56,7 +56,8 @@ RecordingStudioCache.configure do |config|
   # config.edge_cache.max_age = 0
   # config.edge_cache.s_maxage = 300
   # config.edge_cache.stale_while_revalidate = 60
-  # config.edge_cache.purge_adapter = :null # or any object that responds to call(payload)
+  # config.edge_cache.purge_adapter = :null # or any object that responds to call(batch)
+  # config.edge_cache.max_tags_per_request = 100
 end
 ```
 
@@ -139,7 +140,7 @@ Subscribe with ActiveSupport::Notifications:
 - `write.recording_studio_cache`
 - `delete.recording_studio_cache`
 - `invalidate_tree.recording_studio_cache` (payload includes `root_generation`)
-- `purge_edge.recording_studio_cache` (payload keys: `recording_id`, `public_path`, `tags`, `reason`, `event`)
+- `purge_edge.recording_studio_cache` (payload keys: `tags`, `purges`. Each purge entry has `recording_id`, `public_path`, `tags`, `reason`, `event`)
 
 Fetch/read payloads include `key`, `entry`, `policy`, `root_id`, `recording_id`, `vary`, and `hit`.
 Read `hit` uses `exist?` so a cached `nil` is still a hit.
@@ -178,7 +179,8 @@ Config keys on `RecordingStudioCache.configuration.edge_cache`:
 | `max_age` | `0` | Browser `max-age` default |
 | `s_maxage` | `300` | Shared-cache `s-maxage` default |
 | `stale_while_revalidate` | `60` | `stale-while-revalidate` default |
-| `purge_adapter` | `:null` | `:null` or any object that responds to `call(payload)` |
+| `purge_adapter` | `:null` | `:null` or any object that responds to `call(batch)` |
+| `max_tags_per_request` | `100` | Maximum unique tags in one adapter call. Extra tags split into more calls |
 
 Invalid adapters or option values raise `ArgumentError`.
 
@@ -206,9 +208,16 @@ recording tags use `KeyBuilder.root_id_for`, `recording.id`, and
 Purge waits for the current Active Record transaction (including
 `requires_new: true` savepoints) and runs immediately when no transaction is
 open. A rollback drops that transaction's callbacks, so a later commit on the
-same thread still flushes. Identical payloads in one transaction call the
-adapter once. Pass `recording`, `recording_id`, `root_id`, or `tags`. Whole-root,
-sitemap, and API purges can omit a recording.
+same thread still flushes. Identical payloads in one transaction stay one entry.
+Every entry from that transaction is coalesced into as few adapter calls as
+`max_tags_per_request` allows. Pass `recording`, `recording_id`, `root_id`, or
+`tags`. Whole-root, sitemap, and API purges can omit a recording.
+
+`cache_tag` and `headers` still emit the root tag (`rsc:root:<root_id>`) so a
+root-wide purge can evict every object in that workspace. A purge for one
+recording sends that recording tag plus any tags you pass. It does not send the
+root tag. Pass `root_id:` with no recording, or `scope: :root`, when the change
+is workspace-wide.
 
 ```ruby
 RecordingStudioCache::EdgeCache.purge(
@@ -219,20 +228,92 @@ RecordingStudioCache::EdgeCache.purge(
   event: "revised"
 )
 # adapter.call(
-#   recording_id: "...",
-#   public_path: "/posts/hello",
-#   tags: ["presskit", "rsc:rec:...", "rsc:root:..."],
-#   reason: "revise",
-#   event: "revised"
+#   tags: ["presskit", "rsc:rec:..."],
+#   purges: [
+#     {
+#       recording_id: "...",
+#       public_path: "/posts/hello",
+#       tags: ["presskit", "rsc:rec:..."],
+#       reason: "revise",
+#       event: "revised"
+#     }
+#   ]
 # )
+
+RecordingStudioCache::EdgeCache.purge(root_id: root.id, reason: "workspace")
+RecordingStudioCache::EdgeCache.purge(recording: recording, scope: :root)
 ```
+
+`purge` returns the entry hash for that call (`recording_id`, `public_path`,
+`tags`, `reason`, `event`). The adapter receives a batch.
 
 When `enabled` is false or `purge_adapter` is `:null`, `purge` returns without
 calling a handler and without emitting `purge_edge.recording_studio_cache`.
 
-Host purge adapters handle their own errors. Enqueue a background job, or catch
-the failure inside `call(payload)`. An exception from the adapter bubbles out of
-the after-commit callback.
+### Purge adapter contract
+
+Implement `call(batch)`. `batch` is a Hash:
+
+| Key | Shape |
+| --- | --- |
+| `tags` | Unique tag strings for this call, at most `max_tags_per_request` |
+| `purges` | Array of entry Hashes. Each entry has `recording_id`, `public_path`, `tags`, `reason`, and `event` |
+
+When a flush has more unique tags than `max_tags_per_request`, the gem calls the
+adapter once per chunk. Each chunk repeats the same `purges` list. Tag-mode
+adapters purge `batch[:tags]`. URL-mode adapters read `public_path` from
+`purges` and should unique those paths.
+
+Dispatch stays synchronous after commit. Hosts that talk to a CDN should enqueue
+one job per `call(batch)` and handle adapter errors in that job. This gem has no
+debounce timer.
+
+```ruby
+class CloudflareTagPurgeAdapter
+  def call(batch)
+    CloudflarePurgeJob.perform_later(batch.fetch(:tags))
+  rescue ActiveJob::EnqueueError => error
+    Rails.logger.error("[cdn] purge enqueue failed: #{error.class}")
+  end
+end
+
+RecordingStudioCache.configure do |config|
+  config.edge_cache.enabled = true
+  config.edge_cache.purge_adapter = CloudflareTagPurgeAdapter.new
+  config.edge_cache.max_tags_per_request = 100
+end
+```
+
+Host purge adapters handle their own errors. An exception from the adapter
+bubbles out of the after-commit callback.
+
+## Upgrading from 0.9
+
+`0.10.0` changes the purge adapter contract and which tags a recording purge
+sends.
+
+1. Change `call(payload)` to `call(batch)`. Read coalesced tags from
+   `batch[:tags]`. Read per-entry `recording_id`, `public_path`, `tags`,
+   `reason`, and `event` from `batch[:purges]`.
+2. Stop expecting the root tag on a single-recording purge. Keep emitting that
+   tag on `Cache-Tag` headers. Call `purge(root_id:)` or `purge(..., scope: :root)`
+   when the whole workspace must leave the CDN.
+3. Update subscribers of `purge_edge.recording_studio_cache`. The notification
+   payload is the batch (`tags`, `purges`), one event per adapter call.
+4. Optional: set `config.edge_cache.max_tags_per_request` if the CDN limit is
+   not 100.
+
+```ruby
+# 0.9
+def call(payload)
+  CloudflarePurgeJob.perform_later(payload)
+end
+
+# 0.10
+def call(batch)
+  CloudflarePurgeJob.perform_later(tags: batch.fetch(:tags), purges: batch.fetch(:purges))
+end
+```
 
 ## Rate limiter
 

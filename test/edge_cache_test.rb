@@ -28,6 +28,7 @@ class EdgeCacheTest < Minitest::Test
     assert_equal 300, settings.s_maxage
     assert_equal 60, settings.stale_while_revalidate
     assert_equal :null, settings.purge_adapter
+    assert_equal 100, settings.max_tags_per_request
     refute settings.dispatch?
   end
 
@@ -41,6 +42,7 @@ class EdgeCacheTest < Minitest::Test
       config.edge_cache.s_maxage = 120
       config.edge_cache.stale_while_revalidate = 15
       config.edge_cache.purge_adapter = adapter
+      config.edge_cache.max_tags_per_request = 50
     end
 
     snapshot = RecordingStudioCache.configuration.to_h.fetch(:edge_cache)
@@ -49,6 +51,7 @@ class EdgeCacheTest < Minitest::Test
     assert_equal 120, snapshot.fetch(:s_maxage)
     assert_equal 15, snapshot.fetch(:stale_while_revalidate)
     assert_equal "Proc", snapshot.fetch(:purge_adapter)
+    assert_equal 50, snapshot.fetch(:max_tags_per_request)
 
     RecordingStudioCache.reset_configuration!
     refute RecordingStudioCache.configuration.edge_cache.enabled?
@@ -60,13 +63,15 @@ class EdgeCacheTest < Minitest::Test
         "max_age" => 0,
         "s_maxage" => 300,
         "stale_while_revalidate" => 60,
-        "purge_adapter" => "null"
+        "purge_adapter" => "null",
+        "max_tags_per_request" => 25
       }
     )
 
     settings = RecordingStudioCache.configuration.edge_cache
     assert settings.enabled?
     assert_equal :null, settings.purge_adapter
+    assert_equal 25, settings.max_tags_per_request
     refute settings.dispatch?
   end
 
@@ -84,6 +89,12 @@ class EdgeCacheTest < Minitest::Test
 
     error = assert_raises(ArgumentError) { settings.purge_adapter = Object.new }
     assert_match(/purge_adapter must be :null or respond to #call/, error.message)
+
+    error = assert_raises(ArgumentError) { settings.max_tags_per_request = 0 }
+    assert_match(/max_tags_per_request must be a positive Integer/, error.message)
+
+    error = assert_raises(ArgumentError) { settings.max_tags_per_request = -1 }
+    assert_match(/max_tags_per_request must be a positive Integer/, error.message)
 
     error = assert_raises(ArgumentError) { settings.merge!(unknown: true) }
     assert_match(/unknown edge_cache option: unknown/, error.message)
@@ -165,9 +176,9 @@ class EdgeCacheTest < Minitest::Test
     assert_empty @events
   end
 
-  def test_custom_adapter_receives_standard_payload_and_notification_outside_transaction
+  def test_custom_adapter_receives_batch_and_notification_outside_transaction
     RecordingStudioCache.configuration.edge_cache.enabled = true
-    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(payload) { @received << payload }
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
 
     payload = RecordingStudioCache::EdgeCache.purge(
       recording_id: "rec-1",
@@ -178,18 +189,87 @@ class EdgeCacheTest < Minitest::Test
       event: "revised"
     )
 
-    expected = {
+    expected_entry = {
       recording_id: "rec-1",
       public_path: "/posts/hello",
-      tags: ["presskit", "rsc:rec:rec-1", "rsc:root:root-1"],
+      tags: ["presskit", "rsc:rec:rec-1"],
       reason: "revise",
       event: "revised"
     }
-    assert_equal expected, payload
-    assert_equal [expected], @received
+    expected_batch = { tags: ["presskit", "rsc:rec:rec-1"], purges: [expected_entry] }
+    assert_equal expected_entry, payload
+    assert_equal [expected_batch], @received
     assert_equal 1, @events.size
     assert_equal "purge_edge.recording_studio_cache", @events.first.name
-    assert_equal expected, @events.first.payload.slice(:recording_id, :public_path, :tags, :reason, :event)
+    assert_equal expected_batch, @events.first.payload.slice(:tags, :purges)
+  end
+
+  def test_recording_purge_excludes_root_tag_while_headers_keep_it
+    recording = FakeRecording.new(id: "rec-1", root_recording_id: "root-1")
+    RecordingStudioCache.configuration.namespace = "rsc"
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    headers = RecordingStudioCache::EdgeCache.headers(recording: recording, tags: ["presskit"])
+    payload = RecordingStudioCache::EdgeCache.purge(recording: recording, tags: ["presskit"])
+
+    assert_equal "presskit, rsc:rec:rec-1, rsc:root:root-1", headers.fetch("Cache-Tag")
+    assert_equal ["presskit", "rsc:rec:rec-1"], payload.fetch(:tags)
+    refute_includes payload.fetch(:tags), "rsc:root:root-1"
+    assert_equal ["presskit", "rsc:rec:rec-1"], @received.first.fetch(:tags)
+  end
+
+  def test_root_wide_purge_includes_root_tag
+    recording = FakeRecording.new(id: "rec-1", root_recording_id: "root-1")
+    RecordingStudioCache.configuration.namespace = "rsc"
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    root_payload = RecordingStudioCache::EdgeCache.purge(root_id: "root-1", reason: "sitemap")
+    scoped_payload = RecordingStudioCache::EdgeCache.purge(recording: recording, scope: :root, tags: ["presskit"])
+
+    assert_equal ["rsc:root:root-1"], root_payload.fetch(:tags)
+    assert_equal ["presskit", "rsc:rec:rec-1", "rsc:root:root-1"], scoped_payload.fetch(:tags)
+    assert_equal ["rsc:root:root-1"], @received.first.fetch(:tags)
+    assert_equal ["presskit", "rsc:rec:rec-1", "rsc:root:root-1"], @received.last.fetch(:tags)
+  end
+
+  def test_purge_scope_root_requires_a_root_and_rejects_unknown_scope
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(_batch) {}
+
+    error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.purge(tags: ["presskit"], scope: :root) }
+    assert_match(/scope: :root requires recording or root_id/, error.message)
+
+    error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.purge(root_id: "root-1", scope: :tree) }
+    assert_match(/scope must be :root/, error.message)
+  end
+
+  def test_more_than_max_tags_are_chunked_across_adapter_calls
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+    tags = 101.times.map { |index| format("tag-%03d", index) }
+
+    RecordingStudioCache::EdgeCache.purge(tags: tags, reason: "bulk", event: "purged")
+
+    assert_equal 2, @received.size
+    assert_equal 100, @received.first.fetch(:tags).size
+    assert_equal 1, @received.last.fetch(:tags).size
+    received_tags = @received.flat_map { |batch| batch.fetch(:tags) }
+    assert_equal tags.sort, received_tags
+    assert_equal 2, @events.size
+    assert_equal @received.first.fetch(:tags), @events.first.payload.fetch(:tags)
+  end
+
+  def test_max_tags_per_request_controls_chunk_size
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.max_tags_per_request = 2
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    RecordingStudioCache::EdgeCache.purge(tags: %w[a b c])
+
+    received_tags = @received.map { |batch| batch.fetch(:tags) }
+    assert_equal [%w[a b], %w[c]], received_tags
   end
 
   def test_purge_requires_recording_recording_id_root_id_or_tags
@@ -215,7 +295,13 @@ class EdgeCacheTest < Minitest::Test
     assert_equal ["rsc:root:root-1"], root_payload.fetch(:tags)
     assert_nil tag_payload.fetch(:recording_id)
     assert_equal ["presskit"], tag_payload.fetch(:tags)
-    assert_equal [root_payload, tag_payload], @received
+    assert_equal(
+      [
+        { tags: ["rsc:root:root-1"], purges: [root_payload] },
+        { tags: ["presskit"], purges: [tag_payload] }
+      ],
+      @received
+    )
   end
 
   def test_cache_tag_rejects_commas_whitespace_and_control_characters

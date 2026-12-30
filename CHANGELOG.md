@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+### Changed
+- A purge for one recording sends that recording tag and any explicit tags. The root tag stays on `Cache-Tag` headers. Root-wide purges (`root_id:` with no recording, or `scope: :root`) still send the root tag.
+- Purge adapters receive `call(batch)` instead of `call(payload)`. `batch` is `{ tags:, purges: }`. Each purge entry keeps `recording_id`, `public_path`, `tags`, `reason`, and `event`.
+- Purges that share a transaction coalesce into as few adapter calls as `max_tags_per_request` (default `100`) allows. Extra unique tags split across more calls. Identical payloads in one transaction stay one entry.
+- `purge_edge.recording_studio_cache` now instruments the batch. One event fires per adapter call.
+
+### Added
+- `edge_cache.max_tags_per_request` on `RecordingStudioCache.configuration.edge_cache`. YAML, `config.x`, `configure`, `to_h`, and `reset_configuration!` carry the key.
+- `EdgeCache.purge` accepts `scope: :root` for a recording-scoped call that must also evict the workspace root tag.
+
+### Upgrade notes
+- Minor bump to `0.10.0`. Existing `Rails.cache` keys, policies, TTLs, and `RateLimiter` are unchanged. No new runtime dependency and no migration in this gem.
+- Hosts must update purge adapters from `call(payload)` to `call(batch)` and enqueue one job per batch. See README "Upgrading from 0.9".
+- Transaction safety from `0.9.0` stays: after-commit dispatch, including non-joinable transactions, and rollback fires nothing.
+- The `:null` adapter stays the default. Dispatch stays synchronous after commit. Hosts that need a delay enqueue the CDN job themselves.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
@@ -294,7 +312,8 @@ New addons copied from this template are born on Recording Studio 4.x.
 - Comprehensive README and documentation
 - Basic test suite with Minitest
 
-[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.7.0...v0.7.1

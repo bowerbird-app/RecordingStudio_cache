@@ -28,5 +28,6 @@ RecordingStudioCache.configure do |config|
   # config.edge_cache.s_maxage = 300
   # config.edge_cache.stale_while_revalidate = 60
   # config.edge_cache.purge_adapter = :null
-  # config.edge_cache.purge_adapter = ->(payload) { CdnPurge.call(payload) }
+  # config.edge_cache.purge_adapter = ->(batch) { CdnPurge.call(batch) }
+  # config.edge_cache.max_tags_per_request = 100
 end
