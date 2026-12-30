@@ -214,8 +214,27 @@ transaction is coalesced into as few adapter calls as `max_tags_per_request`
 allows. Pass `recording`, `recording_id`, `root_id`, or `tags`. Whole-root,
 sitemap, and API purges can omit a recording.
 
-After-commit callers sit outside that transaction window. Wrap fan-out in
-`RecordingStudioCache::EdgeCache.batch` so sibling gems share one buffer:
+After-commit callers sit outside that transaction window. Publishable emits
+each lifecycle event from its own `after_all_transactions_commit`. Presskits
+uses separate `after_commit` callbacks. No sibling can wrap the others.
+Enable the cache-owned collector for the outermost unit of work:
+
+```ruby
+# config/application.rb
+config.middleware.use RecordingStudioCache::EdgeCache::BatchMiddleware
+
+# app/jobs/application_job.rb
+class ApplicationJob < ActiveJob::Base
+  include RecordingStudioCache::EdgeCache::BatchJob
+end
+```
+
+Both helpers are opt-in. `BatchMiddleware` wraps each request in
+`EdgeCache.batch`. `BatchJob` wraps each `perform`. Publishable, presskits,
+and press_centers keep calling `purge` as they do today. Purges issued during
+that request or job share one adapter call.
+
+A single caller can still wrap its own loop:
 
 ```ruby
 RecordingStudioCache::EdgeCache.batch do
@@ -225,10 +244,13 @@ RecordingStudioCache::EdgeCache.batch do
 end
 ```
 
-`EdgeCache.batch` is nestable. It collects every purge inside the block,
-including purges issued when no transaction is open, and dispatches once at
-block end. If a transaction is open, dispatch waits for commit. A raise inside
-the block drops the collected purges.
+`EdgeCache.batch` is nestable. Purges issued while a transaction is open stay
+on that transaction until it commits. A rollback drops only that
+transaction's purges. Purges issued outside a transaction collect on the
+batch. When the batch closes, those collected purges dispatch, even if the
+block raised. If a transaction is still open, dispatch waits for commit. If
+the flush fails while the block is unwinding, the original exception stays
+and the flush failure is reported.
 
 `cache_tag` and `headers` still emit the root tag (`rsc:root:<root_id>`) so a
 root-wide purge can evict every object in that workspace. A purge for one
@@ -328,14 +350,14 @@ that Hash is nil. Update the adapter before relying on purge.
    Readers of per-purge fields on the event payload break.
 4. Optional: set `config.edge_cache.max_tags_per_request` if the CDN limit is
    not 100.
-5. Sibling gems that fan out purges after commit should wrap that work in
-   `EdgeCache.batch`.
+5. Hosts that want one adapter call per request or job enable
+   `BatchMiddleware` and `BatchJob`. Sibling gems keep calling `purge`.
 
 Migrate downstream in this order:
 
 1. RecordingStudio_cache `0.10.0`
-2. publishable (`~> 0.10`): adopt `EdgeCache.batch`, forward `scope: :root`
-3. presskits (`~> 0.10`): batch `AccessConstraint`, update notification tests
+2. publishable (`~> 0.10`): forward `scope: :root`
+3. presskits (`~> 0.10`): update notification tests
 4. press_centers (`~> 0.10`): update adapter tests
 5. featured_in: migrate the adapter to the batch Hash and drop the host-side
    root-tag filter

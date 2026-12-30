@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If one adapter chunk raises, later chunks still run. Failures are reported on `purge_edge.recording_studio_cache` and `Rails.error.report`. The first error is re-raised after every chunk is attempted.
 
 ### Added
-- `RecordingStudioCache::EdgeCache.batch { ... }`. Nestable. Collects every purge inside the block, including purges issued outside a DB transaction, and dispatches once at block end. If a transaction is open, dispatch waits for commit.
+- `RecordingStudioCache::EdgeCache.batch { ... }`. Nestable. Purges inside an open transaction stay on that transaction until commit. Rollback drops only that transaction's purges. When the batch closes, collected purges from committed work and from purges issued outside a transaction still dispatch, even if the block raised.
+- Opt-in `RecordingStudioCache::EdgeCache::BatchMiddleware` wraps each request in `EdgeCache.batch`. Opt-in `RecordingStudioCache::EdgeCache::BatchJob` wraps each ActiveJob `perform`. Hosts enable them. Sibling gems keep calling `purge`.
 - `edge_cache.max_tags_per_request` on `RecordingStudioCache.configuration.edge_cache`. YAML, `config.x`, `configure`, `to_h`, and `reset_configuration!` carry the key.
 - `EdgeCache.purge` accepts `scope: :root` for a recording-scoped call that must also evict the workspace root tag.
 - Root and dummy lockfiles use `nokogiri` `1.20.0` so Bundler Audit clears GHSA-6hw9-9f4r-6qjx, GHSA-gqcm-cgjr-rj43, and GHSA-m2m9-x8hc-cr69 (fixed in `>= 1.19.8`).
@@ -27,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Minor bump to `0.10.0` with a breaking adapter and notification contract. Existing `Rails.cache` keys, policies, TTLs, and `RateLimiter` are unchanged. No new runtime dependency and no migration in this gem.
 - Hosts must update purge adapters from `call(payload)` to `call(batch)` and enqueue one job per batch. An unmigrated adapter that expects the old per-purge payload will receive a Hash batch. See README "Upgrading from 0.9".
 - Update `purge_edge.recording_studio_cache` subscribers to read `tags` and `purges`. Per-purge field readers on the event payload break.
-- Downstream migration order: RecordingStudio_cache `0.10.0`, then publishable (`~> 0.10`, adopt `EdgeCache.batch`, forward `scope: :root`), then presskits (`~> 0.10`, batch `AccessConstraint`, notification tests), then press_centers (`~> 0.10`, adapter tests), then featured_in (adapter migration to the batch Hash; drop the host-side root-tag filter).
+- Downstream migration order: RecordingStudio_cache `0.10.0`, then publishable (`~> 0.10`, forward `scope: :root`), then presskits (`~> 0.10`, notification tests), then press_centers (`~> 0.10`, adapter tests), then featured_in (adapter migration to the batch Hash; drop the host-side root-tag filter). Hosts that want one adapter call per request or job enable `BatchMiddleware` and include `BatchJob` on `ApplicationJob`.
 - Transaction safety from `0.9.0` stays: after-commit dispatch, including non-joinable transactions, and rollback fires nothing.
 - The `:null` adapter stays the default. Dispatch stays synchronous after commit. Hosts that need a delay enqueue the CDN job themselves.
 

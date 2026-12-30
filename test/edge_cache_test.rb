@@ -337,7 +337,23 @@ class EdgeCacheTest < Minitest::Test
     assert_match(/requires a block/, error.message)
   end
 
-  def test_failed_batch_does_not_dispatch
+  def test_batch_without_a_block_does_not_close_an_outer_batch
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    RecordingStudioCache::EdgeCache.batch do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-outer")
+      error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.batch }
+      assert_match(/requires a block/, error.message)
+      assert_empty @received
+    end
+
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+    assert_equal 1, @received.size
+    assert_equal ["rec-outer"], purged_ids
+  end
+
+  def test_failed_batch_still_dispatches_purges_issued_outside_a_transaction
     RecordingStudioCache.configuration.edge_cache.enabled = true
     RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
 
@@ -348,8 +364,85 @@ class EdgeCacheTest < Minitest::Test
       end
     end
 
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
     assert_equal "stop", error.message
-    assert_empty @received
+    assert_equal 1, @received.size
+    assert_equal ["rec-fail"], purged_ids
+  end
+
+  def test_inner_batch_raise_still_flushes_when_outer_rescues
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    RecordingStudioCache::EdgeCache.batch do
+      RecordingStudioCache::EdgeCache.batch do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-inner")
+        raise "inner"
+      end
+    rescue RuntimeError
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-outer")
+    end
+
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+    assert_equal 1, @received.size
+    assert_equal %w[rec-inner rec-outer], purged_ids
+  end
+
+  def test_batch_flush_failure_keeps_the_original_error
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    reported = []
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(_batch) { raise "cdn down" }
+    error_subscriber = subscribe_reported_errors(reported)
+
+    error = assert_raises(RuntimeError) do
+      RecordingStudioCache::EdgeCache.batch do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-flush-fail")
+        raise "stop"
+      end
+    end
+
+    assert_equal "stop", error.message
+    assert(reported.any? { |entry| entry.message == "cdn down" }) if error_subscriber
+    assert_equal "cdn down", notification_exception_message(@events.first)
+  ensure
+    Rails.error.unsubscribe(error_subscriber) if error_subscriber
+  end
+
+  def test_batch_job_helper_coalesces_purges_from_one_perform
+    require "active_job"
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+    job_class = Class.new(ActiveJob::Base) do
+      include RecordingStudioCache::EdgeCache::BatchJob
+
+      def perform
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-job-a", public_path: "/a")
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-job-b", public_path: "/b")
+      end
+    end
+
+    job_class.perform_now
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-job-a rec-job-b], purged_ids
+  end
+
+  def test_middleware_coalesces_purges_from_one_request
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+    app = lambda do |_env|
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-mw-a", public_path: "/a")
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-mw-b", public_path: "/b")
+      [200, { "content-type" => "text/plain" }, ["ok"]]
+    end
+
+    status, = RecordingStudioCache::EdgeCache::BatchMiddleware.new(app).call({})
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+
+    assert_equal 200, status
+    assert_equal 1, @received.size
+    assert_equal %w[rec-mw-a rec-mw-b], purged_ids
   end
 
   def test_first_failed_chunk_still_dispatches_later_chunks_and_reraises

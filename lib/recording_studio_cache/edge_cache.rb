@@ -3,6 +3,8 @@
 require "recording_studio_cache/edge_cache/settings"
 require "recording_studio_cache/edge_cache/headers"
 require "recording_studio_cache/edge_cache/purge"
+require "recording_studio_cache/edge_cache/batch_middleware"
+require "recording_studio_cache/edge_cache/batch_job"
 
 module RecordingStudioCache
   # Vendor-neutral HTTP edge-cache headers and a transaction-safe purge bus.
@@ -12,7 +14,8 @@ module RecordingStudioCache
   # * +tags+ — unique tags for this call, at most +max_tags_per_request+
   # * +purges+ — Array of Hashes with +recording_id+, +public_path+, +tags+,
   #   +reason+, and +event+. Each purge entry belongs to exactly one chunk.
-  # Sibling gems coalesce after-commit fan-out with +EdgeCache.batch+.
+  # Hosts coalesce a request or job with opt-in +BatchMiddleware+ or +BatchJob+.
+  # +EdgeCache.batch+ is the same collector for a single caller.
   module EdgeCache
     NOTIFICATION = Purge::NOTIFICATION
     HEADER_CACHE_CONTROL = Headers::HEADER_CACHE_CONTROL

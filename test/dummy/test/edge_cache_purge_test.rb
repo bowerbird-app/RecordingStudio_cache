@@ -108,6 +108,115 @@ class EdgeCachePurgeTest < ActiveSupport::TestCase
     assert_equal %w[rec-kit-a rec-kit-b rec-kit-c], purged_recording_ids
   end
 
+  test "batch raise after a committed transaction still dispatches" do
+    error = assert_raises(RuntimeError) do
+      RecordingStudioCache::EdgeCache.batch do
+        ActiveRecord::Base.connection.transaction do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-committed", public_path: "/c",
+                                                reason: "revise", event: "revised")
+        end
+        raise "stop"
+      end
+    end
+
+    assert_equal "stop", error.message
+    assert_equal ["rec-committed"], purged_recording_ids
+  end
+
+  test "inner transaction rollback inside a batch dispatches nothing for it" do
+    RecordingStudioCache::EdgeCache.batch do
+      ActiveRecord::Base.connection.transaction do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-rolled", public_path: "/r",
+                                              reason: "revise", event: "revised")
+        raise ActiveRecord::Rollback
+      end
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-kept", public_path: "/k",
+                                            reason: "revise", event: "revised")
+    end
+
+    assert_equal ["rec-kept"], purged_recording_ids
+  end
+
+  test "savepoint rollback inside a batch drops that savepoint purge" do
+    RecordingStudioCache::EdgeCache.batch do
+      ActiveRecord::Base.connection.transaction do
+        ActiveRecord::Base.connection.transaction(requires_new: true) do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-savepoint-rolled", public_path: "/s",
+                                                reason: "revise", event: "revised")
+          raise ActiveRecord::Rollback
+        end
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-savepoint-kept", public_path: "/s",
+                                              reason: "revise", event: "revised")
+      end
+    end
+
+    assert_equal ["rec-savepoint-kept"], purged_recording_ids
+  end
+
+  test "batch opened inside a rolled back savepoint drops its purges" do
+    ActiveRecord::Base.connection.transaction do
+      ActiveRecord::Base.connection.transaction(requires_new: true) do
+        RecordingStudioCache::EdgeCache.batch do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-batch-savepoint", public_path: "/b",
+                                                reason: "revise", event: "revised")
+        end
+        raise ActiveRecord::Rollback
+      end
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-outer-kept", public_path: "/o",
+                                            reason: "revise", event: "revised")
+    end
+
+    assert_equal ["rec-outer-kept"], purged_recording_ids
+  end
+
+  test "middleware coalesces after_commit purges from separate callbacks" do
+    app = lambda do |_env|
+      ActiveRecord::Base.connection.transaction do
+        transaction = ActiveRecord::Base.connection.current_transaction
+        transaction.after_commit do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-mw-a", public_path: "/a",
+                                                reason: "revise", event: "revised")
+        end
+        transaction.after_commit do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-mw-b", public_path: "/b",
+                                                reason: "revise", event: "revised")
+        end
+      end
+      [200, { "content-type" => "text/plain" }, ["ok"]]
+    end
+
+    status, = RecordingStudioCache::EdgeCache::BatchMiddleware.new(app).call({})
+
+    assert_equal 200, status
+    assert_equal 1, @received.size
+    assert_equal %w[rec-mw-a rec-mw-b], purged_recording_ids
+  end
+
+  test "batch job helper coalesces purges from one perform" do
+    job_class = Class.new(ApplicationJob) do
+      include RecordingStudioCache::EdgeCache::BatchJob
+
+      def perform
+        ActiveRecord::Base.connection.transaction do
+          transaction = ActiveRecord::Base.connection.current_transaction
+          transaction.after_commit do
+            RecordingStudioCache::EdgeCache.purge(recording_id: "rec-job-a", public_path: "/a",
+                                                  reason: "revise", event: "revised")
+          end
+          transaction.after_commit do
+            RecordingStudioCache::EdgeCache.purge(recording_id: "rec-job-b", public_path: "/b",
+                                                  reason: "revise", event: "revised")
+          end
+        end
+      end
+    end
+
+    job_class.perform_now
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-job-a rec-job-b], purged_recording_ids
+  end
+
   test "batch inside an open transaction waits for commit" do
     ActiveRecord::Base.connection.transaction do
       RecordingStudioCache::EdgeCache.batch do

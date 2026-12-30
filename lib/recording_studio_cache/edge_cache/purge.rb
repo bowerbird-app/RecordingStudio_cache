@@ -23,12 +23,14 @@ module RecordingStudioCache
         raise ArgumentError, "EdgeCache.batch requires a block" unless block_given?
 
         batch_frames << []
-        succeeded = false
-        result = yield
-        succeeded = true
-        result
-      ensure
-        close_batch(succeeded)
+        completed = false
+        begin
+          result = yield
+          completed = true
+          result
+        ensure
+          close_batch(completed)
+        end
       end
 
       def build_payload(recording, recording_id, root_id, public_path, tags, reason, event, scope) # rubocop:disable Metrics/ParameterLists
@@ -66,13 +68,18 @@ module RecordingStudioCache
       private_class_method :purge_tags
 
       def schedule_dispatch(payload)
+        return register_on_transaction(payload) if transaction_open?
         return append_payload(current_batch_frame, payload) if batch_open?
-        return dispatch([payload]) unless transaction_open?
 
+        dispatch([payload])
+      end
+      private_class_method :schedule_dispatch
+
+      def register_on_transaction(payload)
         transaction = ActiveRecord::Base.connection.current_transaction
         append_payload(pending_frame(transaction), payload)
       end
-      private_class_method :schedule_dispatch
+      private_class_method :register_on_transaction
 
       def pending_frame(transaction)
         frames = pending_frames
@@ -107,7 +114,7 @@ module RecordingStudioCache
       def flush_pending(transaction)
         payloads = pending_frames.delete(transaction) || []
         clear_pending_store_if_empty
-        absorb_or_dispatch(payloads)
+        absorb_committed(payloads)
       end
       private_class_method :flush_pending
 
@@ -137,28 +144,43 @@ module RecordingStudioCache
       end
       private_class_method :current_batch_frame
 
-      def close_batch(succeeded)
+      def close_batch(completed)
+        payloads = []
         payloads = batch_frames.pop || []
         ActiveSupport::IsolatedExecutionState.delete(BATCH_KEY) if batch_frames.empty?
-        absorb_or_dispatch(payloads) if succeeded
+        absorb_closed_batch(payloads)
+      rescue Exception => e # rubocop:disable Lint/RescueException -- keep the original batch error
+        raise unless e.is_a?(StandardError)
+
+        report_dispatch_failure(e, { tags: [], purges: payloads })
+        raise e if completed
       end
       private_class_method :close_batch
 
-      def absorb_or_dispatch(payloads)
+      def absorb_committed(payloads)
         return if payloads.empty?
         return merge_payloads(current_batch_frame, payloads) if batch_open?
+        return merge_into_open_parent(payloads) if transaction_open?
         return merge_payloads(pending_frames.values.first, payloads) if pending_frames.any?
-        return defer_to_open_transaction(payloads) if transaction_open?
 
         dispatch(payloads)
       end
-      private_class_method :absorb_or_dispatch
+      private_class_method :absorb_committed
 
-      def defer_to_open_transaction(payloads)
+      def absorb_closed_batch(payloads)
+        return if payloads.empty?
+        return merge_payloads(current_batch_frame, payloads) if batch_open?
+        return merge_into_open_parent(payloads) if transaction_open?
+
+        dispatch(payloads)
+      end
+      private_class_method :absorb_closed_batch
+
+      def merge_into_open_parent(payloads)
         frame = pending_frame(ActiveRecord::Base.connection.current_transaction)
         merge_payloads(frame, payloads)
       end
-      private_class_method :defer_to_open_transaction
+      private_class_method :merge_into_open_parent
 
       def append_payload(frame, payload)
         frame << payload unless frame.include?(payload)
