@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `edge_cache.max_tags_per_request` on `RecordingStudioCache.configuration.edge_cache`. YAML, `config.x`, `configure`, `to_h`, and `reset_configuration!` carry the key.
 - `EdgeCache.purge` accepts `scope: :root` for a recording-scoped call that must also evict the workspace root tag.
+- Root and dummy lockfiles use `nokogiri` `1.20.0` so Bundler Audit clears GHSA-6hw9-9f4r-6qjx, GHSA-gqcm-cgjr-rj43, and GHSA-m2m9-x8hc-cr69 (fixed in `>= 1.19.8`).
 
 ### Upgrade notes
 - Minor bump to `0.10.0`. Existing `Rails.cache` keys, policies, TTLs, and `RateLimiter` are unchanged. No new runtime dependency and no migration in this gem.
