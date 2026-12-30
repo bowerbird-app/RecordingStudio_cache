@@ -261,6 +261,7 @@ class RecordingStudioCacheTest < Minitest::Test
     assert_includes readme, "purge_edge.recording_studio_cache"
     assert_includes readme, "Upgrading from 0.9"
     assert_includes readme, "max_tags_per_request"
+    assert_includes readme, "EdgeCache.batch"
     assert_includes readme, "Solid Cache"
     assert_includes readme, "race_ttl"
     refute_includes readme, "tree_version_for"

@@ -259,6 +259,8 @@ class EdgeCacheTest < Minitest::Test
     assert_equal tags.sort, received_tags
     assert_equal 2, @events.size
     assert_equal @received.first.fetch(:tags), @events.first.payload.fetch(:tags)
+    assert_equal 1, @received.first.fetch(:purges).size
+    assert_empty @received.last.fetch(:purges)
   end
 
   def test_max_tags_per_request_controls_chunk_size
@@ -270,6 +272,110 @@ class EdgeCacheTest < Minitest::Test
 
     received_tags = @received.map { |batch| batch.fetch(:tags) }
     assert_equal [%w[a b], %w[c]], received_tags
+    assert_equal 1, @received.first.fetch(:purges).size
+    assert_empty @received.last.fetch(:purges)
+  end
+
+  def test_each_purge_entry_belongs_to_exactly_one_chunk
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.max_tags_per_request = 2
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    RecordingStudioCache::EdgeCache.batch do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-a", public_path: "/a", tags: ["shared"])
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-b", public_path: "/b", tags: ["shared"])
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-c", public_path: "/c", tags: ["shared"])
+    end
+
+    assigned_ids = @received.flat_map { |batch| batch.fetch(:purges).map { |entry| entry.fetch(:recording_id) } }
+    assigned_paths = @received.flat_map { |batch| batch.fetch(:purges).map { |entry| entry.fetch(:public_path) } }
+    purge_count = @received.sum { |batch| batch.fetch(:purges).size }
+    assert_equal %w[rec-a rec-b rec-c], assigned_ids
+    assert_equal %w[/a /b /c], assigned_paths
+    assert_equal assigned_ids.uniq, assigned_ids
+    assert(@received.all? { |batch| batch.fetch(:tags).size <= 2 })
+    assert_equal 3, purge_count
+  end
+
+  def test_batch_coalesces_purges_outside_a_transaction
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    result = RecordingStudioCache::EdgeCache.batch do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-a", public_path: "/a")
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-b", public_path: "/b")
+      :done
+    end
+
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+    assert_equal :done, result
+    assert_equal 1, @received.size
+    assert_equal %w[rec-a rec-b], purged_ids
+    assert_equal ["rsc:rec:rec-a", "rsc:rec:rec-b"], @received.first.fetch(:tags)
+  end
+
+  def test_nested_batch_dispatches_once_at_the_outer_block
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    RecordingStudioCache::EdgeCache.batch do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-outer")
+      RecordingStudioCache::EdgeCache.batch do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-inner")
+        assert_empty @received
+      end
+      assert_empty @received
+    end
+
+    purged_ids = @received.first.fetch(:purges).map { |entry| entry.fetch(:recording_id) }
+    assert_equal 1, @received.size
+    assert_equal %w[rec-outer rec-inner], purged_ids
+  end
+
+  def test_batch_without_a_block_raises
+    error = assert_raises(ArgumentError) { RecordingStudioCache::EdgeCache.batch }
+    assert_match(/requires a block/, error.message)
+  end
+
+  def test_failed_batch_does_not_dispatch
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = ->(batch) { @received << batch }
+
+    error = assert_raises(RuntimeError) do
+      RecordingStudioCache::EdgeCache.batch do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-fail")
+        raise "stop"
+      end
+    end
+
+    assert_equal "stop", error.message
+    assert_empty @received
+  end
+
+  def test_first_failed_chunk_still_dispatches_later_chunks_and_reraises
+    RecordingStudioCache.configuration.edge_cache.enabled = true
+    RecordingStudioCache.configuration.edge_cache.max_tags_per_request = 1
+    calls = []
+    reported = []
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = lambda do |batch|
+      calls << batch
+      raise "cdn down" if calls.size == 1
+    end
+    error_subscriber = subscribe_reported_errors(reported)
+
+    error = assert_raises(RuntimeError) do
+      RecordingStudioCache::EdgeCache.purge(tags: %w[alpha beta], reason: "bulk", event: "purged")
+    end
+
+    dispatched_tags = calls.map { |batch| batch.fetch(:tags) }
+    assert_equal "cdn down", error.message
+    assert_equal 2, calls.size
+    assert_equal [%w[alpha], %w[beta]], dispatched_tags
+    assert_equal 2, @events.size
+    assert_equal "cdn down", notification_exception_message(@events.first)
+    assert(reported.any? { |entry| entry.message == "cdn down" }) if error_subscriber
+  ensure
+    Rails.error.unsubscribe(error_subscriber) if error_subscriber
   end
 
   def test_purge_requires_recording_recording_id_root_id_or_tags
@@ -334,5 +440,26 @@ class EdgeCacheTest < Minitest::Test
       RecordingStudioCache::EdgeCache.cache_tag(root_id: "root-1", tags: ["press\u0001kit"])
     end
     assert_match(/commas, whitespace, or control characters/, error.message)
+  end
+
+  private
+
+  def subscribe_reported_errors(reported)
+    return unless defined?(Rails) && Rails.respond_to?(:error) && Rails.error.respond_to?(:subscribe)
+
+    subscriber = Object.new
+    subscriber.define_singleton_method(:report) do |error, **_kwargs|
+      reported << error
+    end
+    Rails.error.subscribe(subscriber)
+    subscriber
+  end
+
+  def notification_exception_message(event)
+    exception = event.payload[:exception_object] || event.payload[:exception]
+    return exception.message if exception.respond_to?(:message)
+    return exception.last if exception.is_a?(Array)
+
+    exception.to_s
   end
 end

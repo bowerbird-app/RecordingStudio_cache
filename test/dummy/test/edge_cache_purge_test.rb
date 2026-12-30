@@ -71,6 +71,58 @@ class EdgeCachePurgeTest < ActiveSupport::TestCase
     assert_equal ["rec-inner-commit"], purged_recording_ids
   end
 
+  test "committed savepoint merges into the parent flush" do
+    ActiveRecord::Base.connection.transaction do
+      RecordingStudioCache::EdgeCache.purge(recording_id: "rec-outer", public_path: "/o",
+                                            tags: ["shared"], reason: "revise", event: "revised")
+      ActiveRecord::Base.connection.transaction(requires_new: true) do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-inner", public_path: "/i",
+                                              tags: ["shared"], reason: "revise", event: "revised")
+        assert_empty @received
+      end
+
+      assert_empty @received
+    end
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-inner rec-outer], purged_recording_ids.sort
+    assert_equal ["rsc:rec:rec-inner", "rsc:rec:rec-outer", "shared"], @received.first.fetch(:tags)
+  end
+
+  test "after_commit purges inside EdgeCache.batch invoke the adapter once" do
+    ActiveRecord::Base.connection.transaction do
+      ActiveRecord::Base.connection.current_transaction.after_commit do
+        RecordingStudioCache::EdgeCache.batch do
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-kit-a", public_path: "/a",
+                                                reason: "revise", event: "revised")
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-kit-b", public_path: "/b",
+                                                reason: "revise", event: "revised")
+          RecordingStudioCache::EdgeCache.purge(recording_id: "rec-kit-c", public_path: "/c",
+                                                reason: "revise", event: "revised")
+        end
+      end
+      assert_empty @received
+    end
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-kit-a rec-kit-b rec-kit-c], purged_recording_ids
+  end
+
+  test "batch inside an open transaction waits for commit" do
+    ActiveRecord::Base.connection.transaction do
+      RecordingStudioCache::EdgeCache.batch do
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-batch-a", public_path: "/a",
+                                              reason: "revise", event: "revised")
+        RecordingStudioCache::EdgeCache.purge(recording_id: "rec-batch-b", public_path: "/b",
+                                              reason: "revise", event: "revised")
+      end
+      assert_empty @received
+    end
+
+    assert_equal 1, @received.size
+    assert_equal %w[rec-batch-a rec-batch-b], purged_recording_ids
+  end
+
   test "outside transaction dispatches immediately" do
     refute ActiveRecord::Base.connection.transaction_open?
 
@@ -186,9 +238,42 @@ class EdgeCachePurgeTest < ActiveSupport::TestCase
     assert_equal expected_calls, @received.size
     assert_equal 100, @received.first.fetch(:tags).size
     assert_equal 1, @received.last.fetch(:tags).size
-    assert_equal recording_count, @received.first.fetch(:purges).size
+    assert_equal 100, @received.first.fetch(:purges).size
+    assert_equal 1, @received.last.fetch(:purges).size
+    assigned_ids = @received.flat_map { |batch| batch.fetch(:purges).map { |entry| entry.fetch(:recording_id) } }
+    assert_equal recording_count, assigned_ids.size
+    assert_equal assigned_ids.uniq, assigned_ids
     assert_equal recording_count, purged_recording_ids.uniq.size
     refute @received.flat_map { |batch| batch.fetch(:tags) }.any? { |tag| tag.include?(":root:") }
+  end
+
+  test "first failed chunk still dispatches the second chunk and reraises" do
+    RecordingStudioCache.configuration.edge_cache.max_tags_per_request = 1
+    calls = []
+    reported = []
+    RecordingStudioCache.configuration.edge_cache.purge_adapter = lambda do |batch|
+      calls << batch
+      raise "cdn down" if calls.size == 1
+    end
+    subscriber = Object.new
+    subscriber.define_singleton_method(:report) do |error, **_kwargs|
+      reported << error
+    end
+    Rails.error.subscribe(subscriber)
+
+    error = assert_raises(RuntimeError) do
+      ActiveRecord::Base.connection.transaction do
+        RecordingStudioCache::EdgeCache.purge(tags: ["alpha"], reason: "revise", event: "revised")
+        RecordingStudioCache::EdgeCache.purge(tags: ["beta"], reason: "revise", event: "revised")
+      end
+    end
+
+    assert_equal "cdn down", error.message
+    assert_equal 2, calls.size
+    assert_equal [%w[alpha], %w[beta]], calls.map { |batch| batch.fetch(:tags) }
+    assert_equal ["cdn down"], reported.map(&:message)
+  ensure
+    Rails.error.unsubscribe(subscriber) if subscriber
   end
 
   private

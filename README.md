@@ -207,11 +207,28 @@ recording tags use `KeyBuilder.root_id_for`, `recording.id`, and
 
 Purge waits for the current Active Record transaction (including
 `requires_new: true` savepoints) and runs immediately when no transaction is
-open. A rollback drops that transaction's callbacks, so a later commit on the
-same thread still flushes. Identical payloads in one transaction stay one entry.
-Every entry from that transaction is coalesced into as few adapter calls as
-`max_tags_per_request` allows. Pass `recording`, `recording_id`, `root_id`, or
-`tags`. Whole-root, sitemap, and API purges can omit a recording.
+open. A committed savepoint merges into the parent flush. A rollback drops that
+transaction's callbacks, so a later commit on the same thread still flushes.
+Identical payloads in one transaction stay one entry. Every entry from that
+transaction is coalesced into as few adapter calls as `max_tags_per_request`
+allows. Pass `recording`, `recording_id`, `root_id`, or `tags`. Whole-root,
+sitemap, and API purges can omit a recording.
+
+After-commit callers sit outside that transaction window. Wrap fan-out in
+`RecordingStudioCache::EdgeCache.batch` so sibling gems share one buffer:
+
+```ruby
+RecordingStudioCache::EdgeCache.batch do
+  recordings.each do |recording|
+    RecordingStudioCache::EdgeCache.purge(recording: recording, reason: "publish")
+  end
+end
+```
+
+`EdgeCache.batch` is nestable. It collects every purge inside the block,
+including purges issued when no transaction is open, and dispatches once at
+block end. If a transaction is open, dispatch waits for commit. A raise inside
+the block drops the collected purges.
 
 `cache_tag` and `headers` still emit the root tag (`rsc:root:<root_id>`) so a
 root-wide purge can evict every object in that workspace. A purge for one
@@ -257,12 +274,13 @@ Implement `call(batch)`. `batch` is a Hash:
 | Key | Shape |
 | --- | --- |
 | `tags` | Unique tag strings for this call, at most `max_tags_per_request` |
-| `purges` | Array of entry Hashes. Each entry has `recording_id`, `public_path`, `tags`, `reason`, and `event` |
+| `purges` | Array of entry Hashes for this chunk. Each entry has `recording_id`, `public_path`, `tags`, `reason`, and `event` |
 
 When a flush has more unique tags than `max_tags_per_request`, the gem calls the
-adapter once per chunk. Each chunk repeats the same `purges` list. Tag-mode
-adapters purge `batch[:tags]`. URL-mode adapters read `public_path` from
-`purges` and should unique those paths.
+adapter once per chunk. Each purge entry belongs to exactly one chunk. Tag-mode
+adapters purge `batch[:tags]`. URL-mode adapters read `public_path` from that
+chunk's `purges`. A later chunk can carry leftover tags with an empty `purges`
+list when one entry itself exceeds the tag limit.
 
 Dispatch stays synchronous after commit. Hosts that talk to a CDN should enqueue
 one job per `call(batch)` and handle adapter errors in that job. This gem has no
@@ -284,13 +302,20 @@ RecordingStudioCache.configure do |config|
 end
 ```
 
-Host purge adapters handle their own errors. An exception from the adapter
-bubbles out of the after-commit callback.
+If one chunk raises, later chunks still run. Each failure is reported through
+`purge_edge.recording_studio_cache` and `Rails.error.report`. The first adapter
+exception then bubbles out of the flush. Hosts that want adapter exceptions to
+propagate can leave them unrescued.
 
 ## Upgrading from 0.9
 
-`0.10.0` changes the purge adapter contract and which tags a recording purge
-sends.
+`0.10.0` is a breaking adapter-contract change. It also changes which tags a
+recording purge sends.
+
+An unmigrated adapter that still expects the old per-purge payload
+(`recording_id`, `public_path`, `tags`, `reason`, `event` at the top level)
+receives a Hash batch (`tags`, `purges`) instead. `payload[:recording_id]` on
+that Hash is nil. Update the adapter before relying on purge.
 
 1. Change `call(payload)` to `call(batch)`. Read coalesced tags from
    `batch[:tags]`. Read per-entry `recording_id`, `public_path`, `tags`,
@@ -300,8 +325,20 @@ sends.
    when the whole workspace must leave the CDN.
 3. Update subscribers of `purge_edge.recording_studio_cache`. The notification
    payload is the batch (`tags`, `purges`), one event per adapter call.
+   Readers of per-purge fields on the event payload break.
 4. Optional: set `config.edge_cache.max_tags_per_request` if the CDN limit is
    not 100.
+5. Sibling gems that fan out purges after commit should wrap that work in
+   `EdgeCache.batch`.
+
+Migrate downstream in this order:
+
+1. RecordingStudio_cache `0.10.0`
+2. publishable (`~> 0.10`): adopt `EdgeCache.batch`, forward `scope: :root`
+3. presskits (`~> 0.10`): batch `AccessConstraint`, update notification tests
+4. press_centers (`~> 0.10`): update adapter tests
+5. featured_in: migrate the adapter to the batch Hash and drop the host-side
+   root-tag filter
 
 ```ruby
 # 0.9

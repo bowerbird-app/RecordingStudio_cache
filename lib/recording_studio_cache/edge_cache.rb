@@ -11,7 +11,8 @@ module RecordingStudioCache
   # Purge adapters implement +call(batch)+. +batch+ is a Hash with:
   # * +tags+ — unique tags for this call, at most +max_tags_per_request+
   # * +purges+ — Array of Hashes with +recording_id+, +public_path+, +tags+,
-  #   +reason+, and +event+
+  #   +reason+, and +event+. Each purge entry belongs to exactly one chunk.
+  # Sibling gems coalesce after-commit fan-out with +EdgeCache.batch+.
   module EdgeCache
     NOTIFICATION = Purge::NOTIFICATION
     HEADER_CACHE_CONTROL = Headers::HEADER_CACHE_CONTROL
@@ -36,6 +37,10 @@ module RecordingStudioCache
 
       def purge(...)
         Purge.call(...)
+      end
+
+      def batch(&)
+        Purge.batch(&)
       end
     end
   end
