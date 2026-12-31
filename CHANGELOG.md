@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Root and dummy GitHub pins move to Recording Studio `v7.17.0` (`~> 7.17`) and FlatPack `v0.5.42` (`~> 0.5`). Dummy siblings: Accessible `v0.70.0` (`~> 0.70`), Trashable `v1.3.4` (`~> 1.3`), Root Switchable `v0.22.1` (`~> 0.22`), Metrics `v0.11.1` (`~> 0.11`).
 - The gemspec stays `recording_studio >= 7.0`, `< 8.0` and `rails >= 8.1.0`. Core `v7.17.0` is inside that range. `flat_pack` stays out of the gemspec. Runtime dependencies of this gem are unchanged.
+- Security: lockfile-only dependency updates (action_text-trix 2.1.19 → 2.1.21, crass 1.0.8 → 1.0.10, simplecov 1.3.2 → 1.3.3)
 
 ### Upgrade notes
 - Minor bump to `0.11.0`. Cache keys, policies, TTLs, instrumentation, `RateLimiter`, and the edge-cache adapter contract from `0.10.0` are unchanged. No new runtime dependency and no migration in this gem.
