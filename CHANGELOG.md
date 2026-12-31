@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-31
+
+### Changed
+- Root and dummy GitHub pins move to Recording Studio `v7.17.0` (`~> 7.17`) and FlatPack `v0.5.42` (`~> 0.5`). Dummy siblings: Accessible `v0.70.0` (`~> 0.70`), Trashable `v1.3.4` (`~> 1.3`), Root Switchable `v0.22.1` (`~> 0.22`), Metrics `v0.11.1` (`~> 0.11`).
+- The gemspec stays `recording_studio >= 7.0`, `< 8.0` and `rails >= 8.1.0`. Core `v7.17.0` is inside that range. `flat_pack` stays out of the gemspec. Runtime dependencies of this gem are unchanged.
+
+### Upgrade notes
+- Minor bump to `0.11.0`. Cache keys, policies, TTLs, instrumentation, `RateLimiter`, and the edge-cache adapter contract from `0.10.0` are unchanged. No new runtime dependency and no migration in this gem.
+- Hosts stay on Recording Studio `>= 7.0`, `< 8.0`. This repo's test app uses the tags above. Recording Studio `v7.17.0` needs FlatPack `>= 0.5.19`. Hosts moving from FlatPack 0.2 rebuild Tailwind after the pin change.
+
 ## [0.10.0] - 2026-12-30
 
 ### Changed
@@ -319,7 +329,8 @@ New addons copied from this template are born on Recording Studio 4.x.
 - Comprehensive README and documentation
 - Basic test suite with Minitest
 
-[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bowerbird-app/RecordingStudio_cache/compare/v0.7.1...v0.8.0
